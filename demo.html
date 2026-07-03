@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>S3 Log Lookup — Demo (mock data)</title>
+<style>
+  :root { --bg:#0e1117; --panel:#1a1f2b; --border:#2d3446; --text:#e6e9f0; --dim:#9aa3b5;
+          --accent:#ff4b4b; --green:#21c07a; --code:#12161f; --hl:#ffd54d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  .banner { background:#7c3aed; color:#fff; text-align:center; padding:6px; font-size:13px; font-weight:600; }
+  .layout { display:flex; min-height:100vh; }
+  .sidebar { width:260px; background:var(--panel); padding:20px; border-right:1px solid var(--border); flex-shrink:0; }
+  .sidebar h1 { font-size:18px; margin:0 0 16px; }
+  .main { flex:1; padding:24px 32px; max-width:1100px; }
+  label { display:block; font-size:12px; color:var(--dim); margin:12px 0 4px; }
+  input, select { width:100%; padding:8px 10px; background:var(--code); color:var(--text);
+                  border:1px solid var(--border); border-radius:6px; font-size:14px; }
+  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin-bottom:20px; }
+  .tab { padding:10px 18px; cursor:pointer; border-bottom:2px solid transparent; color:var(--dim); font-size:14px; }
+  .tab.active { color:var(--text); border-bottom-color:var(--accent); }
+  .row { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+  .row > div { flex:1; min-width:150px; }
+  button.primary { background:var(--accent); color:#fff; border:none; padding:9px 22px; border-radius:6px;
+                   font-size:14px; cursor:pointer; margin-top:8px; }
+  button.small { background:transparent; color:var(--accent); border:1px solid var(--accent);
+                 padding:4px 12px; border-radius:6px; font-size:12px; cursor:pointer; }
+  table { width:100%; border-collapse:collapse; margin-top:14px; font-size:13px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); }
+  th { color:var(--dim); font-weight:600; font-size:12px; }
+  td.key { font-family:ui-monospace,Menlo,monospace; font-size:12px; }
+  .badge { background:var(--green); color:#04140c; padding:2px 10px; border-radius:10px; font-size:12px; font-weight:700; }
+  .result { border:1px solid var(--border); border-radius:8px; margin:10px 0; overflow:hidden; }
+  .result summary { padding:10px 14px; cursor:pointer; font-size:13px; font-family:ui-monospace,monospace; background:var(--panel); }
+  pre { background:var(--code); margin:0; padding:12px 14px; font-size:12px; line-height:1.55;
+        overflow-x:auto; white-space:pre-wrap; font-family:ui-monospace,Menlo,monospace; }
+  mark { background:var(--hl); color:#000; border-radius:2px; padding:0 2px; }
+  .viewer { border:1px solid var(--border); border-radius:8px; margin-top:24px; }
+  .viewer-head { display:flex; justify-content:space-between; align-items:center; padding:10px 14px; background:var(--panel); }
+  .viewer-head span { font-family:ui-monospace,monospace; font-size:13px; }
+  .muted { color:var(--dim); font-size:12px; }
+  .success { background:#0d2b1d; border:1px solid var(--green); padding:10px 14px; border-radius:8px; font-size:14px; margin:12px 0; }
+  .hidden { display:none; }
+  .checkbox-row { display:flex; align-items:center; gap:8px; font-size:13px; padding:10px 14px; }
+  input[type=checkbox] { width:auto; }
+</style>
+</head>
+<body>
+<div class="banner">DEMO — mock data, no AWS connection. The real app reads live S3 with the same UI.</div>
+<div class="layout">
+  <div class="sidebar">
+    <h1>🔎 S3 Log Lookup</h1>
+    <label>S3 bucket</label>
+    <input value="acme-app-logs-prod" readonly>
+    <label>Base prefix (optional)</label>
+    <input value="" placeholder="e.g. logs/">
+    <p class="muted" style="margin-top:20px">Auth: IAM role (boto3 default chain).<br><br>
+    Layout:<br><code style="font-size:11px">bucket/&lt;api&gt;/&lt;pod&gt;/yyyy/mm/dd/</code></p>
+  </div>
+  <div class="main">
+    <h2 style="font-size:18px;margin:0 0 16px">🔍 Search logs (x-id / any text)</h2>
+
+    <!-- XID -->
+    <div id="xid">
+      <div class="row">
+        <div style="flex:2"><label>Search term (x-id or any text, e.g. "timeout", "ORD-77120")</label><input id="x-id" value="X-9f3a71c2-e4d8-4b6a"></div>
+        <div><label>API</label>
+          <select><option>(all APIs)</option><option>payment-api</option><option>orders-api</option><option>auth-api</option></select></div>
+        <div><label>Date range</label><input value="2026-07-01 → 2026-07-02" readonly></div>
+      </div>
+      <button class="primary" onclick="searchXid()">Search</button>
+      <div id="x-results"></div>
+    </div>
+
+    <div id="viewer" class="hidden"></div>
+  </div>
+</div>
+
+<script>
+const XID = "X-9f3a71c2-e4d8-4b6a";
+const files = [
+ {key:"payment-api/pod-a1/2026/07/02/app-2026-07-02T08.log.gz", pod:"pod-a1", size:"2.4 MB", mod:"2026-07-02 08:59:41 UTC", hasXid:true},
+ {key:"payment-api/pod-a1/2026/07/02/app-2026-07-02T09.log.gz", pod:"pod-a1", size:"3.1 MB", mod:"2026-07-02 09:59:52 UTC", hasXid:false},
+ {key:"payment-api/pod-b2/2026/07/02/app-2026-07-02T08.log.gz", pod:"pod-b2", size:"1.9 MB", mod:"2026-07-02 08:59:47 UTC", hasXid:true},
+ {key:"payment-api/pod-c3/2026/07/02/app-2026-07-02T08.log.gz", pod:"pod-c3", size:"2.2 MB", mod:"2026-07-02 08:59:39 UTC", hasXid:false},
+ {key:"orders-api/pod-a1/2026/07/02/app-2026-07-02T08.log.gz",  pod:"pod-a1", size:"4.6 MB", mod:"2026-07-02 08:59:55 UTC", hasXid:true},
+];
+
+const logA = `2026-07-02 08:14:02.113 INFO  [http-nio-8080-exec-4] PaymentController - Received payment request x-id=${XID} amount=249.99 currency=USD
+2026-07-02 08:14:02.118 DEBUG [http-nio-8080-exec-4] ValidationService - Schema validation passed x-id=${XID}
+2026-07-02 08:14:02.240 INFO  [http-nio-8080-exec-4] FraudCheckClient - Fraud score=0.12 (PASS) x-id=${XID}
+2026-07-02 08:14:02.395 INFO  [http-nio-8080-exec-4] GatewayAdapter - Forwarding to acquirer ref=AQ-88231 x-id=${XID}
+2026-07-02 08:14:03.011 WARN  [http-nio-8080-exec-4] GatewayAdapter - Retry 1/3: upstream timeout after 600ms x-id=${XID}
+2026-07-02 08:14:03.702 INFO  [http-nio-8080-exec-4] GatewayAdapter - Acquirer response AUTHORIZED code=00 x-id=${XID}
+2026-07-02 08:14:03.719 INFO  [http-nio-8080-exec-4] PaymentController - Payment completed in 1606ms status=SUCCESS x-id=${XID}`;
+
+const logB = `2026-07-02 08:14:02.150 INFO  [worker-2] LedgerService - Journal entry created txn=TX-55102 x-id=${XID}
+2026-07-02 08:14:02.161 DEBUG [worker-2] LedgerService - Double-entry balanced debit=249.99 credit=249.99 x-id=${XID}
+2026-07-02 08:14:03.801 INFO  [worker-2] NotificationService - Receipt queued channel=email x-id=${XID}`;
+
+const logC = `2026-07-02 08:14:01.980 INFO  [http-nio-8080-exec-9] OrderController - Order ORD-77120 checkout initiated x-id=${XID}
+2026-07-02 08:14:02.005 INFO  [http-nio-8080-exec-9] InventoryService - Stock reserved sku=SKU-3321 qty=1 x-id=${XID}
+2026-07-02 08:14:03.850 INFO  [http-nio-8080-exec-9] OrderController - Order confirmed after payment callback x-id=${XID}`;
+
+const contents = {0: logA, 2: logB, 4: logC};
+
+let term = XID;
+
+function getContent(i){ return contents[i] || genericLog(files[i]); }
+
+function searchXid(){
+  term = document.getElementById('x-id').value.trim();
+  if(!term) return;
+  const hits = [];
+  files.forEach((f,i)=>{
+    const lines = getContent(i).split('\n');
+    const idx = lines.map((l,n)=>l.includes(term)?n:-1).filter(n=>n>=0);
+    if(idx.length) hits.push({...f, i, count: idx.length,
+      snippets: idx.slice(0,3).map(n=>lines.slice(Math.max(0,n-1), n+2).join('\n'))});
+  });
+  let html = hits.length
+    ? `<div class="success"><span class="badge">✓</span>&nbsp; <b>${hits.length}</b> file(s) contain
+       <code>${esc(term)}</code> &nbsp;<span class="muted">(scanned ${files.length} files across 2 days, 3 APIs, 16 parallel workers)</span></div>`
+    : `<p class="muted" style="margin-top:16px">No files contain "${esc(term)}" in the selected scope (scanned ${files.length} files).</p>`;
+  hits.forEach(f=>{
+    html += `<details class="result" open><summary>${f.key} — ${f.count} match(es), ${f.mod}, ${f.size}</summary>
+      ${f.snippets.map(s=>`<pre>${hl(esc(s))}</pre>`).join('')}
+      <div style="padding:8px 14px"><button class="small" onclick="view(${f.i},true)">View full file</button></div></details>`;
+  });
+  document.getElementById('x-results').innerHTML = html;
+}
+
+function hl(text){ return term ? text.replaceAll(esc(term), `<mark>${esc(term)}</mark>`) : text; }
+
+function view(i, highlight){
+  const f = files[i];
+  const body = getContent(i);
+  const v = document.getElementById('viewer');
+  v.classList.remove('hidden');
+  v.innerHTML = `<div class="viewer-head"><span>📄 ${f.key}</span>
+      <button class="small" onclick="this.closest('#viewer').classList.add('hidden')">Close</button></div>
+    ${highlight?`<div class="checkbox-row"><input type="checkbox" id="only" onchange="toggleOnly(${i})"><label for="only" style="margin:0">Show only lines containing the search term</label></div>`:''}
+    <pre id="viewer-body">${highlight?hl(esc(body)):esc(body)}</pre>`;
+  v.scrollIntoView({behavior:'smooth'});
+}
+
+function toggleOnly(i){
+  const only = document.getElementById('only').checked;
+  const body = getContent(i);
+  const shown = only ? body.split('\n').filter(l=>l.includes(term)).join('\n') : body;
+  document.getElementById('viewer-body').innerHTML = hl(esc(shown));
+}
+
+function genericLog(f){
+  return `2026-07-02 08:00:01.220 INFO  [main] Application - Health check OK pod=${f.pod}
+2026-07-02 08:05:14.902 INFO  [http-nio-8080-exec-2] Controller - Request handled in 42ms x-id=X-11aa22bb-3c4d-5e6f
+2026-07-02 08:22:47.310 DEBUG [scheduler-1] CacheRefresher - Refreshed 1,204 entries
+2026-07-02 08:41:09.554 INFO  [http-nio-8080-exec-7] Controller - Request handled in 87ms x-id=X-77gg88hh-9i0j-1k2l`;
+}
+
+function esc(s){ return s.replace(/</g,'&lt;'); }
+searchXid();
+</script>
+</body>
+</html>
